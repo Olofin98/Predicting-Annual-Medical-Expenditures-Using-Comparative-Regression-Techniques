@@ -835,3 +835,8 @@ The analysis began with exploratory data analysis, which revealed substantial ri
 To benchmark predictive performance, a Gradient Boosting Machine (GBM) was developed using the log-transformed outcome. The GBM was tuned using five-fold cross-validation, which selected an optimal model with 130 trees, balancing bias and variance. Model comparison using out-of-sample error metrics showed that the GBM substantially outperformed the log–linear model in terms of MSE, RMSE, and MAE, reflecting its ability to capture nonlinearities and interactions. Variable importance analysis further confirmed that smoking status and age were the dominant contributors to medical cost predictions, consistent with the regression findings.
 
 Despite the superior predictive accuracy of the GBM, the log–linear regression model was selected for deployment due to its transparency, interpretability, and ease of communication in an insurance context. Overall, the project demonstrates a principled modeling workflow that integrates classical regression and machine learning approaches to balance interpretability and predictive performance in estimating annual medical expenditures.
+
+```{r}
+plot(data)
+```
+
