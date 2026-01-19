@@ -1,0 +1,837 @@
+---
+title: "Predicting-Annual Medical Expenditures Using Comparative Regression Techniques"
+author: "Daniel Olofin"
+date: "2026-01-18"
+output:
+  pdf_document:
+    latex_engine: lualatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo    = FALSE,  # hide code
+  message = FALSE,  # hide messages
+  warning = FALSE   # hide warnings
+)
+```
+
+
+```{r}
+library(tidyverse)
+library(dplyr)
+library(kableExtra)
+library(ggstatsplot)
+library(patchwork)
+library(sandwich)
+library(lmtest)
+library(gbm)
+library(caret)
+library(forcats)
+library(RColorBrewer)
+library(jtools)
+
+```
+
+# Introduction
+
+This study uses the Medical Cost Personal Dataset obtained from Kaggle, which contains demographic and lifestyle information on insured individuals in the United States. The dataset includes variables such as age, sex, body mass index (BMI), number of children, smoking status, and region, alongside annual medical charges. The objective of the project is to develop and compare statistical and machine learning models for predicting annual medical expenditures, with the ultimate goal of identifying a reliable and interpretable model suitable for deployment in a customer-facing insurance estimation tool.
+
+# Load the data
+
+```{r}
+
+data<-read.csv("expenses.csv")
+
+```
+
+```{r}
+#Checking the structure and info of the data
+str(data)
+
+#Checking for missing Values
+data %>% 
+  filter(!complete.cases(.))
+
+
+data<-data %>% 
+  mutate(
+    Age      = as.numeric(age),
+    BMI      = as.numeric(bmi),
+    Charges  = as.numeric(charges),
+
+    Sex      = factor(str_to_title(sex), levels = c("Female","Male")),
+    Smoker   = factor(str_to_title(smoker), levels = c("No","Yes")),
+    Region   = factor(str_to_title(region),
+                      levels = c("Northeast","Northwest","Southeast","Southwest")),
+
+    Children = as.integer(children),
+
+    # For plotting only:
+    Children_fct = factor(Children,
+                          levels = 0:5,
+                          labels = c("Zero","One","Two","Three","Four","Five")),
+
+    log_cost = log(Charges)
+  ) %>%
+  select(Age, Sex, BMI, Children, Children_fct, Smoker, Region, Charges, log_cost)
+
+
+
+```
+
+
+```{r}
+#Data Exploratory bycomputing Summaries of the Data & Frequencies
+
+  
+t1<- data %>% 
+  summarise(Min_age = min(Age),
+            Average_age = mean(Age),
+            max_age = max(Age)) %>% 
+  rename("Minimum Age"="Min_age",
+         "Average Age" ="Average_age",
+         "Maximum Age"="max_age") %>% 
+pivot_longer(cols = 1:3) 
+
+t2<- data %>% 
+  summarise(Min_bmi = min(BMI),
+            Average_bmi = mean(BMI),
+            Max_bmi = max(BMI)) %>% 
+  rename("Minimum BMI"="Min_bmi",
+         "Average BMI" ="Average_bmi",
+         "Maximum BMI"="Max_bmi") %>% 
+  pivot_longer(cols = 1:3) 
+
+t3<- data %>% 
+  summarise(Min_charges = min(Charges),
+            Average_charges = mean(Charges),
+            Max_charges = max(Charges))%>% 
+  rename("Minimum Charges"="Min_charges",
+         "Average Charges" ="Average_charges",
+         "Maximum Charges"="Max_charges") %>% 
+  pivot_longer(cols = 1:3) 
+
+table_summ <- cbind(t1$value,t2$value,t3$value)
+
+colnames(table_summ) <- c("Age","BMI","Charges")
+rownames(table_summ) <- c("Minimum","Average", "Maximum")
+
+kable(table_summ, caption = "Table 1: Descriptive Statistics of Age, BMI, and Annual Medical Expenditures")
+
+
+```
+
+**Intepretation:** Table 1 summarizes the key numerical characteristics of the study population. Age ranges from 18 to 64 years, with an average of approximately 39 years, indicating that the dataset primarily represents working-age adults. Body Mass Index (BMI) varies widely, from about 16 to 53, with a mean of 30.7, suggesting that a substantial proportion of individuals fall within the overweight or obese categories, which is relevant for medical cost modeling. Annual medical expenditures show pronounced dispersion, ranging from about $1,122 to nearly $63,771, with a mean of approximately $13,270. This wide range and high maximum relative to the mean highlight the strong right-skewness of medical costs, providing clear motivation for the use of log-transformation and robust modeling approaches in predicting annual medical expenditures.
+
+
+
+
+```{r}
+
+r1<-data %>% 
+  group_by(Sex) %>% 
+  summarise(frequency = n()) %>% 
+  mutate(Proportion = frequency/sum(frequency),
+         Percentage = 100*Proportion) %>% 
+  ggplot(aes(x = Sex, y = Proportion))+
+  geom_bar(stat = "identity", aes(fill = Sex), 
+           show.legend = F, width = 0.8)+
+  geom_text(aes(label = paste0(round(Percentage,2),"%"),
+                vjust = -0.2))+
+  scale_fill_brewer(palette = "PuBu")+
+  theme_minimal()+
+  theme(
+    axis.title.y = element_blank(),
+    axis.text.y  = element_blank(),
+    axis.ticks.y = element_blank(),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor.y = element_blank()
+  )+
+  labs(
+       subtitle = "Frequency Distribution of the Sex",
+       y = "Percentage(%)")
+
+  
+d<-data %>% 
+  group_by(Smoker) %>% 
+  summarise(frequency = n()) %>% 
+  mutate(Proportion = frequency/sum(frequency),
+         Percentage = 100*Proportion) %>% 
+  ungroup() 
+
+d$Smoker<-fct_reorder(d$Smoker,d$Proportion)
+
+  r2<-ggplot(d,aes(x = Smoker, y = Proportion))+
+  geom_bar(stat = "identity", aes(fill = Smoker),
+           show.legend = F, width = 0.8)+
+  geom_text(aes(label = paste0(round(Percentage,2),"%"),
+                vjust = -0.2))+
+  scale_fill_brewer(palette = "PuBu")+
+  theme_minimal()+
+    theme(
+    axis.title.y = element_blank(),
+    axis.text.y  = element_blank(),
+    axis.ticks.y = element_blank(),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor.y = element_blank()
+  )+
+  labs(subtitle = "Frequency Distribution of the Smoking Ability",
+       y = "Percentage(%)", x="Smoking Ability",
+       fill = "Smoking Ability",
+       caption = "Source: Kaggle")
+
+
+  
+  
+d1<-data %>% 
+  group_by(Children_fct) %>% 
+  summarise(frequency = n()) %>% 
+  mutate(Proportion = frequency/sum(frequency),
+         Percentage = 100*Proportion) %>% 
+  ungroup() 
+
+r3 <- ggplot(d1, aes(x = Children_fct, y = Proportion)) +
+  geom_bar(
+    stat = "identity",
+    aes(fill = Children_fct),
+    show.legend = FALSE,
+    width = 0.8
+  ) +
+  geom_text(
+    aes(label = paste0(round(Percentage, 2), "%")),
+    vjust = -0.2
+  ) +
+  scale_fill_brewer(palette = "PuBu") +
+  theme_minimal() +
+  theme(
+    axis.title.y = element_blank(),
+    axis.text.y  = element_blank(),
+    axis.ticks.y = element_blank(),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor.y = element_blank()
+  )+
+  labs(
+    subtitle = "Frequency Distribution of Number of Children",
+    y = "Percentage (%)",
+    x = "Number of Children",
+    fill = "Number of Children",
+    caption = "Source: Kaggle"
+  )
+
+
+d3<-data %>% 
+  group_by(Region) %>% 
+  summarise(frequency = n()) %>% 
+  mutate(Proportion = round(frequency/sum(frequency),4),
+         Percentage = 100*Proportion) %>% 
+  ungroup() 
+
+d3$Region<-fct_reorder(d3$Region,d3$Proportion)
+
+r4 <- ggplot(d3, aes(x = Region, y = Proportion)) +
+  geom_bar(
+    stat = "identity",
+    aes(fill = Region),
+    show.legend = FALSE,
+    width = 0.8
+  ) +
+  geom_text(
+    aes(label = paste0(round(Percentage, 2), "%")),
+    vjust = -0.2
+  ) +
+  scale_fill_brewer(palette = "PuBu") +
+  theme_minimal() +
+  theme(
+    axis.title.y = element_blank(),
+    axis.text.y  = element_blank(),
+    axis.ticks.y = element_blank(),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor.y = element_blank()
+  )+
+  labs(
+    subtitle = "Frequency Distribution of Region",
+    y = "Percentage (%)",
+    x = "Region",
+    fill = "Region",
+    caption = "Source: Kaggle"
+  )
+```
+
+
+```{r, fig.width=12, fig.height=10}
+r1|r2/r3|r4
+```
+**Intepretation:** The frequency distributions show that the dataset is well balanced by sex, with males (50.5%) and females (49.5%) almost equally represented, reducing the risk of gender-driven bias in expenditure prediction. A large majority of individuals are non-smokers (≈79.5%), while smokers make up about 20.5%, a critical imbalance given the strong impact of smoking on medical costs and its importance as a key predictor in the model. Regionally, observations are fairly evenly distributed across the four regions, with the Southeast having a slightly higher share, supporting stable estimation of regional effects. Finally, most individuals have zero to two children, with frequencies declining sharply as the number of children increases, indicating that higher-dependency households are relatively rare.
+
+```{r}
+ggsave(filename = "fre1.png", w = 12, h = 10, bg = "white")
+```
+
+
+```{r, fig.width=12, fig.height=10}
+# Charges
+p1 <- ggplot(data, aes(x = Charges)) +
+  geom_histogram(
+    bins = 40,
+    fill = brewer.pal(9, "PuBu")[6],
+    color = "white"
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Distribution of Charges",
+    x = "Charges",
+    y = "Count"
+  )
+
+# Age
+p2 <- ggplot(data, aes(x = Age)) +
+  geom_histogram(
+    binwidth = 5,
+    fill = brewer.pal(9, "PuBu")[5],
+    color = "white"
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Distribution of Age",
+    x = "Age",
+    y = "Count"
+  )
+
+# BMI
+p3 <- ggplot(data, aes(x = BMI)) +
+  geom_histogram(
+    binwidth = 2,
+    fill = brewer.pal(9, "PuBu")[7],
+    color = "white"
+  ) +
+  theme_minimal() +
+  labs(
+    title = "Distribution of BMI",
+    x = "BMI",
+    y = "Count"
+  )
+
+```
+
+
+```{r, fig.width=12, fig.height=10}
+final_plot <- (p1 | p2 | p3)  +
+  plot_annotation(
+    title = "Exploratory Data Analysis of Insurance Dataset",
+    theme = theme(plot.title = element_text(size = 16, face = "bold"))
+  )
+
+final_plot
+
+```
+**Interpretation:** Charges are highly right-skewed, with a small group of individuals driving very high medical costs, motivating log-transformation in modeling. Age is fairly evenly distributed across adults, while BMI is approximately bell-shaped but centered in the overweight range, indicating both variables provide stable and informative signals for predicting medical expenditures.
+
+```{r}
+ggsave(filename = "fre1.png", w = 12, h = 10, bg = "white")
+```
+
+# Scatter plot
+
+```{r}
+data %>% 
+  ggplot(aes(x = BMI, y = Charges))+
+  geom_point(aes(size = Age, color = Sex),
+             alpha = 0.5)+
+  facet_wrap(~Sex+Smoker)+
+  scale_y_continuous(labels = scales::dollar)+
+  labs(title = "Graph 3: Scatterplot",
+subtitle =   "Shows the relationship between Charges($) and BMI connected to Age
+faceting Sex and Smoking Ability", x = "BMI", color = "Sex", size = "Age",
+caption = "Source:Kaggle", y = "Charges Per Annual")+
+  scale_color_manual(values = c("Female"= "plum3",
+                                "Male"="steelblue"))+
+    theme_minimal()+
+  theme(panel.grid.major = element_blank())
+
+ggsave(filename = "scatterplot.png", width = 10, height = 6, bg = "white")
+```
+
+**Intepretation:** The scatterplot shows a clear separation by smoking status: smokers incur substantially higher charges, with costs rising sharply as BMI and age increase. Among non-smokers, charges remain relatively low and weakly related to BMI, while sex differences are modest compared to the dominant effect of smoking.
+
+```{r}
+
+## Correlation matrix
+
+data_sub<-data %>% 
+  mutate(Sex = ifelse(Sex == "Male", 0, 1),
+         Smoker = ifelse(Smoker=="Yes", 0, 1))
+
+
+ggcorrmat(data_sub[c(1,2,3,5,7)], type = "nonparametric", 
+          title = "Graph 4: Correlation Matrix:",
+          subtitle = "shows the degree of relationship between charges($), smoker, BMI, and Sex")
+
+ggsave(filename = "correlation.png", width = 8, h = 5)
+```
+**Interpretation:** The correlation matrix indicates weak pairwise associations among the predictors, with BMI showing only a small positive correlation with age, while sex is essentially uncorrelated with both age and BMI. This suggests no serious multicollinearity concerns, supporting the inclusion of these variables jointly in the regression models for predicting annual medical expenditures.
+
+
+```{r}
+##Regression Model
+data_<-data %>% 
+  select(Charges,Age,BMI,Sex,Smoker)
+
+
+data_longer<-pivot_longer(data_, cols = 2:3,
+                          names_to = "var")
+
+data_longer<-data_longer %>% 
+  mutate(Sex = ifelse(Sex ==0, "Male","Female"),
+         Smoker = ifelse(Smoker == 0, "Yes","No"))
+
+data_longer %>% 
+  ggplot(aes(x = value, y = Charges))+
+  geom_point(alpha = 0.5)+
+  facet_wrap(~Sex)+
+  geom_smooth(method = "lm", aes(color =var))+
+  scale_y_continuous(labels = scales::dollar)+
+  labs(x = "Independent Variables (Age and BMI)",
+       color = "Independent Variables",y = "Charges Per Annual",
+       caption = "Source: Kaggle",
+       title = "Graph 5: Regression Plot:",
+       subtitle = "Betweem Charges per annual, Age and BMI facetting Sex and Smoking Ability")+
+  theme_minimal()+
+  theme(panel.grid.major = element_blank())
+
+```
+
+```{r}
+ggsave(filename = "regressionplot.png", width = 10, h = 6, bg = "white")
+```
+
+## Model Development
+
+To estimate annual medical expenditures, a stepwise modeling strategy was adopted to balance interpretability, statistical validity, and predictive performance. The analysis began with a linear regression (lin–lin) model to establish a baseline relationship between charges and key predictors (age, sex, BMI, number of children, smoking status, and region). Diagnostic checks revealed substantial right-skewness and heteroskedasticity in the residuals, motivating a transformation of the response variable. Consequently, a log–linear regression model was fitted, which improved model fit and interpretability by modeling proportional changes in medical costs. To address remaining heteroskedasticity, HC3 heteroskedasticity-robust standard errors were employed for valid statistical inference. Finally, a Gradient Boosting Machine (GBM) was developed as a nonparametric benchmark to capture potential nonlinearities and interactions, and model performance was compared using out-of-sample error metrics. Based on this comparison and the need for transparency in deployment, the log–linear model was selected as the final model for implementation.
+
+```{r}
+# 2) Train/Test split (for fair model evaluation)
+# Create log outcome
+data <- data %>% mutate(log_cost = log(Charges),
+                        Children = as.numeric(Children))
+
+```
+
+
+### Baseline Model: Linear–Linear (Lin–Lin) Regression
+
+Let \(Y_i\) denote the annual medical expenditure (Charges) for individual \(i\), and let the predictors include age, sex, BMI, number of children, smoking status, and region. We began with a standard multiple linear regression (lin–lin) model:
+
+\[
+Y_i = \beta_0 + \beta_1 \text{Age}_i + \beta_2 \text{Sex}_i + \beta_3 \text{BMI}_i + \beta_4 \text{Children}_i + \beta_5 \text{Smoker}_i + \boldsymbol{\beta}_6^\top \text{Region}_i,
+\]
+
+where \(\varepsilon_i\) is the error term with \(E(\varepsilon_i \mid \mathbf{X}_i)=0\). In this specification, the coefficients \(\beta_j\) represent **additive** changes in annual expenditure per unit change in the corresponding predictor.
+
+```{r}
+model_1 <- lm(Charges ~ Age + Sex + BMI + Children + Smoker + Region, data = data)
+
+#summary(model_1)
+par(mfrow = c(2, 2))
+plot(model_1)
+```
+**Interpretation:** Residual diagnostics indicated that the lin–lin model did not adequately satisfy classical linear regression assumptions. Specifically, formal tests suggested strong evidence of (i) **non-normal residuals** and (ii) **non-constant variance** (heteroskedasticity). This behavior is expected for medical expenditure data, which are typically positive and right-skewed with variance increasing in the mean. Because heteroskedasticity affects the validity of conventional standard errors (and thus *t*-tests and confidence intervals), we proceeded to a transformation that better matches the distributional characteristics of cost data.
+
+
+
+```{r}
+
+set.seed(123)
+train_idx <- sample(seq_len(nrow(data)), size = floor(0.80 * nrow(data)))
+train <- data[train_idx, ]
+test  <- data[-train_idx, ]
+```
+
+
+### Final Model: Log–Linear (Log–Lin) Regression
+
+To reduce skewness and stabilize the variance, we transformed the response using the natural logarithm:
+
+\[
+Y_i^{*} = \log(Y_i).
+\]
+
+The log–linear model is then specified as:
+
+\[
+\log(Y_i) = \beta_0 + \beta_1 \text{Age}_i + \beta_2 \text{Sex}_i + \beta_3 \text{BMI}_i + \beta_4 \text{Children}_i + \beta_5 \text{Smoker}_i + \boldsymbol{\beta}_6^\top \text{Region}_i.
+\]
+
+This model provides a semi-elasticity interpretation: holding other variables constant, a one-unit increase in predictor \(X_j\) is associated with an approximate \(100\times \beta_j\%\) change in annual expenditure. More precisely,
+
+\[
+\%\Delta Y \approx 100\left(e^{\beta_j}-1\right).
+\]
+
+```{r}
+model_2 <- lm(log_cost ~ Age + Sex + BMI + Children + Smoker + Region, data = data)
+
+summ(model_2)
+```
+
+
+
+```{r}
+mlr_log <- lm(log_cost ~ Age + Sex + BMI + Children + Smoker + Region, data = train)
+
+summ(mlr_log)
+```
+
+
+```{r}
+par(mfrow = c(2, 2))
+
+plot(mlr_log)
+```
+
+### Heteroskedasticity-Robust Inference: HC3 (Huber–White Sandwich SE)
+
+To obtain valid inference under heteroskedasticity, we used **heteroskedasticity-robust (Huber–White “sandwich”) standard errors**, specifically the **HC3** estimator. Let \(\hat{\boldsymbol{\beta}}\) denote the OLS estimator from the log–linear model. The robust variance estimator is
+
+\[
+\widehat{\mathrm{Var}}_{\text{HC3}}(\hat{\boldsymbol{\beta}}) =
+(\mathbf{X}^\top \mathbf{X})^{-1}
+\left(\sum_{i=1}^{n} \frac{\hat{\varepsilon}_i^2}{(1-h_{ii})^2}\mathbf{x}_i \mathbf{x}_i^\top \right)
+(\mathbf{X}^\top \mathbf{X})^{-1},
+\]
+
+where \(\hat{\varepsilon}_i\) are the residuals, and \(h_{ii}\) are the diagonal elements of the hat matrix \(\mathbf{H}=\mathbf{X}(\mathbf{X}^\top\mathbf{X})^{-1}\mathbf{X}^\top\). The HC3 correction down-weights high-leverage observations and often performs well in finite samples.
+
+```{r}
+# 5) HC3 Robust inference (fixes SEs/t-tests/CI under heteroskedasticity)
+mlr_log_hc3 <- coeftest(mlr_log, vcov = vcovHC(mlr_log, type = "HC3"))
+summ(mlr_log, robust = "HC3")
+```
+
+
+```{r}
+# 6) Predict on TEST set (back-transform to original scale)
+pred_log <- predict(mlr_log, newdata = test)
+pred_charges <- exp(pred_log)
+```
+
+The estimated log–linear model for annual medical expenditure, with statistical inference based on HC3 heteroskedasticity-robust standard errors, is given by
+
+\[
+\begin{aligned}
+\log(\text{Charges}_i) =\;&
+7.0524
++ 0.0333\,\text{Age}_i
+- 0.0801\,\text{SexMale}_i
++ 0.0147\,\text{BMI}_i \\
+&+ 0.1002\,\text{Children}_i
++ 1.5574\,\text{SmokerYes}_i \\
+&- 0.0795\,\text{RegionNorthwest}_i
+- 0.1556\,\text{RegionSoutheast}_i
+- 0.1329\,\text{RegionSouthwest}_i
++ \varepsilon_i,
+\end{aligned}
+\]
+
+**Interpretation:**  
+A log–linear regression model was fitted to annual medical expenditures, with statistical inference conducted using HC3 heteroskedasticity-robust standard errors. At the 5% significance level, several predictors exhibit statistically significant effects. **Age** has a positive and significant association with medical costs (\(\beta = 0.0333,\; p < 0.001\)), indicating that each additional year of age is associated with an approximate 3.3% increase in expected annual expenditure, holding other factors constant. **Sex** is also significant (\(\beta = -0.0801,\; p = 0.004\)), with males incurring about 8% lower medical expenditures compared to females. **Body mass index (BMI)** shows a positive and significant effect (\(\beta = 0.0147,\; p < 0.001\)), corresponding to roughly a 1.5% increase in expected expenditure for each one-unit increase in BMI. The **number of children** is a strong positive predictor of medical costs (\(\beta = 0.1002,\; p < 0.001\)), implying approximately a 10% increase in annual expenditure per additional child. **Smoking status** emerges as the dominant cost driver (\(\beta = 1.5574,\; p < 0.001\)), with smokers incurring nearly 370% higher annual medical expenditures than non-smokers. Relative to the Northeast region, residence in the **Northwest** (\(\beta = -0.0795,\; p = 0.041\)), **Southeast** (\(\beta = -0.1556,\; p < 0.001\)), and **Southwest** (\(\beta = -0.1329,\; p < 0.001\)) is associated with significantly lower medical expenditures.
+
+Overall model fit, assessed using ordinary least squares measures, is strong. The model achieves a **multiple \(R^2\) of 0.7639** and an **adjusted \(R^2\) of 0.7621**, indicating that approximately 76% of the variation in log annual medical expenditures is explained by the included predictors. The **residual standard error** is **0.4456** on **1061 degrees of freedom**, and the model is jointly significant, as indicated by an **F-statistic of 429** on **8 and 1061 degrees of freedom** (\(p < 2.2 \times 10^{-16}\)). While these fit statistics are based on the OLS log–linear model, inference on individual coefficients relies on HC3 heteroskedasticity-robust standard errors to ensure valid conclusions in the presence of non-constant error variance.
+
+
+
+
+
+
+```{r}
+plot_data_log <- data.frame(
+  Actual = test$Charges,
+  Predicted = pred_charges
+)
+
+ggplot(plot_data_log, aes(x = Actual, y = Predicted)) +
+  geom_point(alpha = 0.5, color = "darkgreen") +
+  geom_abline(slope = 1, intercept = 0, color = "red", linewidth = 1) +
+  labs(
+    title = "Actual vs Predicted Charges (Log-Linear Regression)",
+    x = "Actual Charges",
+    y = "Predicted Charges"
+  ) +
+  theme_minimal()
+
+ggsave(filename = "pred_log_lin.png", width = 10, h = 6, bg = "white")
+```
+
+
+```{r}
+# 7) Evaluate performance (MSE + RMSE + MAE) on TEST set
+mse_mlr  <- mean((test$Charges - pred_charges)^2)
+rmse_mlr <- sqrt(mse_mlr)
+mae_mlr  <- mean(abs(test$Charges - pred_charges))
+
+```
+
+
+```{r}
+perf <- data.frame(
+  Model = "Log-Linear MLR (exp back-transform)",
+  MSE = mse_mlr,
+  RMSE = rmse_mlr,
+  MAE = mae_mlr
+)
+
+
+# Predict on FULL data (log scale)
+pred_log_full <- predict(model_2)
+
+# Back-transform to original scale
+pred_charges_full <- exp(pred_log_full)
+
+# Actual values
+actual_charges <- data$Charges
+
+# Error metrics on original scale
+MSE_full  <- mean((actual_charges - pred_charges_full)^2)
+RMSE_full <- sqrt(MSE_full)
+MAE_full  <- mean(abs(actual_charges - pred_charges_full))
+
+# Display results
+metrics_full <- data.frame(
+  Model = "Log–Linear MLR (Full Data)",
+  MSE  = MSE_full,
+  RMSE = RMSE_full,
+  MAE  = MAE_full
+)
+
+
+
+results <-  rbind(perf, metrics_full)
+kable(results, caption = "Model Evaluation Matrics")
+
+```
+**Interpretation:**
+The performance metrics indicate that the log–linear MLR evaluated on the test set achieves lower MSE, RMSE, and MAE than the same model fitted and evaluated on the full dataset. This suggests that the test-set evaluation provides a more optimistic assessment of generalization accuracy, while the higher errors observed for the full-data fit reflect in-sample variability driven by extreme high-cost observations. Importantly, these results reinforce that out-of-sample metrics are more appropriate for model comparison, whereas the full-data metrics are best interpreted as descriptive measures of fit for the final deployed model rather than indicators of predictive superiority.
+
+
+## Gradient Boosting Machine (GBM)
+
+In addition to the parametric regression models, a Gradient Boosting Machine (GBM) was implemented as a flexible, nonparametric approach to predict annual medical expenditures. The GBM was trained on the logarithm of medical charges and constructs predictions as an additive ensemble of regression trees, estimated sequentially to minimize squared error loss. By allowing for nonlinear effects and complex interactions among predictors such as age, BMI, smoking status, and region, the GBM provides a strong benchmark for predictive accuracy. Model tuning was performed using cross-validation to select the optimal number of trees, and predictions were transformed back to the original cost scale for evaluation and comparison with the regression-based models.
+
+
+```{r}
+set.seed(123)
+
+train$Sex <- ifelse(train$Sex == "Male", 1, 0)
+train$Smoker <- ifelse(train$Smoker == "Yes", 1, 0)
+
+test$Sex <- ifelse(test$Sex == "Male", 1, 0)
+test$Smoker <- ifelse(test$Smoker == "Yes", 1, 0)
+```
+
+The Gradient Boosting Machine (GBM) was specified to model the logarithm of annual medical expenditures using age, sex, BMI, number of children, smoking status, and region as predictors. A Gaussian loss function was used, consistent with modeling a continuous log-transformed outcome. The model was trained with 130 trees, a learning rate (shrinkage) of 0.05, and an interaction depth of 3, allowing for moderate nonlinearities and interactions while controlling model complexity. To reduce overfitting, subsampling (bag fraction = 0.7) was employed, and 5-fold cross-validation was used to select the optimal number of trees. This configuration balances predictive flexibility with regularization, making the GBM a robust benchmark for comparison with the regression-based models.
+
+
+```{r}
+gbm_model <- gbm(
+  formula = log_cost ~ Age + Sex + BMI + Children + Smoker + Region,
+  data = train,
+  distribution = "gaussian",
+  n.trees = 2000,        # large upper bound
+  interaction.depth = 3,
+  shrinkage = 0.05,
+  n.minobsinnode = 10,
+  bag.fraction = 0.7,
+  cv.folds = 5,
+  verbose = FALSE
+)
+
+```
+
+
+```{r include=FALSE}
+png("gbm_cv_plot.png", width = 800, height = 600, res = 120)
+
+best_trees <- gbm.perf(gbm_model, method = "cv")
+title("GBM Cross-Validation Error")
+
+dev.off()
+```
+
+```{r}
+best_trees <- gbm.perf(gbm_model, method = "cv")
+```
+
+The cross-validation plot shows that prediction error decreases sharply in the early boosting iterations and reaches a minimum at the selected number of trees (dashed line), after which the cross-validated error begins to increase slightly. This pattern indicates that additional trees beyond this point provide little benefit and may lead to overfitting, justifying the use of the cross-validated optimal number of trees for prediction.
+
+```{r}
+gbm_model <- gbm(
+  formula = log_cost ~ Age + Sex + BMI + Children + Smoker + Region,
+  data = train,
+  distribution = "gaussian",
+  n.trees = best_trees,
+  interaction.depth = 3,
+  shrinkage = 0.05,
+  n.minobsinnode = 10,
+  bag.fraction = 0.7,
+  cv.folds = 5,
+  verbose = FALSE
+)
+
+```
+
+
+
+
+```{r}
+gbm_table <- summary(
+  gbm_model,
+  n.trees = best_trees,
+  plotit = FALSE
+)
+
+kable(gbm_table, caption = "Relative influence of predictors in the GBM model")
+```
+
+**Interpretation:**
+The GBM variable importance results show that smoking status is by far the most influential predictor, accounting for over 53% of the model’s predictive power, confirming its dominant role in driving medical expenditures. Age is the second most important variable (≈38%), indicating strong nonlinear and interaction effects captured by the GBM. In contrast, BMI and number of children contribute modestly, while region and sex have minimal influence on predictions.
+
+```{r}
+library(ggplot2)
+
+ggplot(gbm_table, aes(x = reorder(var, rel.inf), y = rel.inf)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  labs(
+    x = "Variable",
+    y = "Relative Influence",
+  subtitle = "Variable importance plot from the GBM model")
+
+ggsave(filename = "variab_imp.png", width = 10, h = 6, bg = "white")
+```
+
+
+
+
+```{r}
+gbm_pred_log <- predict(gbm_model, newdata = test, n.trees = best_trees)
+gbm_pred_charges <- exp(gbm_pred_log)
+```
+
+```{r}
+# Metrics on ORIGINAL scale
+mse_gbm  <- mean((test$Charges - gbm_pred_charges)^2)
+rmse_gbm <- sqrt(mse_gbm)
+mae_gbm  <- mean(abs(test$Charges - gbm_pred_charges))
+```
+
+
+```{r}
+results <- tibble(
+  Model = c("Log-Linear MLR (HC3 inference)", "GBM (log target, back-transformed)","Log–Linear MLR (Full Data)"),
+  MSE   = c(mse_mlr, mse_gbm, MSE_full),
+  RMSE  = c(rmse_mlr, rmse_gbm, RMSE_full),
+  MAE   = c(mae_mlr, mae_gbm, MAE_full)
+)
+
+kable(results, digits = 2)
+
+```
+
+**Interpretation:** The model comparison shows that the GBM substantially outperforms the log–linear MLR in predictive accuracy, achieving markedly lower MSE, RMSE, and MAE on the test set. This indicates that the GBM is better able to capture nonlinear effects and interactions in medical expenditure data. The log–linear MLR with HC3 inference performs reasonably well and provides interpretable estimates, but its higher error metrics reflect limitations of the linear structure. The full-data log–linear model exhibits the largest errors, underscoring that in-sample fit metrics are not reliable indicators of generalization performance. 
+
+
+```{r}
+results_long <- results %>%
+  pivot_longer(
+    cols = c(MSE, RMSE, MAE),
+    names_to = "Metric",
+    values_to = "Value"
+  )
+
+ggplot(results_long, aes(x = Model, y = Value, fill = Model)) +
+  geom_col(show.legend = FALSE) +
+  facet_wrap(~ Metric, scales = "free_y") +
+  scale_fill_manual(values = c(
+    "#0072B2",  # Blue
+    "#D55E00",  # Vermillion
+    "#009E73"   # Green
+  )) +
+  labs(
+    title = "Model Performance Metrics by Model",
+    y = "Error Value",
+    x = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 20, hjust = 1),
+    strip.text = element_text(face = "bold")
+  )
+ggsave(filename = "eva_plot.png", width = 10, h = 6, bg = "white")
+```
+
+```{r}
+library(ggplot2)
+
+# Combine into a data frame
+plot_data_gbm <- tibble(
+  Actual = test$Charges,
+  Predicted = gbm_pred_charges
+)
+
+ggplot(plot_data_gbm, aes(x = Actual, y = Predicted)) +
+  geom_point(alpha = 0.5, color = "blue") +
+  geom_abline(slope = 1, intercept = 0, color = "red", linewidth = 1) +
+  labs(
+    title = "Actual vs Predicted Charges (GBM)",
+    x = "Actual Charges",
+    y = "Predicted Charges"
+  ) +
+  theme_minimal()
+ggsave(filename = "gbm_pre.png", width = 10, h = 6, bg = "white")
+```
+
+
+```{r}
+library(ggplot2)
+
+compare_df <- data.frame(
+  Actual = test$Charges,
+  GBM = gbm_pred_charges,
+  LogLinear = pred_charges
+)
+
+library(tidyr)
+
+compare_long <- pivot_longer(
+  compare_df,
+  cols = c(GBM, LogLinear),
+  names_to = "Model",
+  values_to = "Predicted"
+)
+
+ggplot(compare_long, aes(x = Actual, y = Predicted, color = Model)) +
+  geom_point(alpha = 0.5) +
+  geom_abline(slope = 1, intercept = 0, color = "black") +
+  scale_x_log10() +
+  scale_y_log10() +
+  labs(
+    title = "Actual vs Predicted Charges (Log Scale)",
+    x = "Actual Charges (log scale)",
+    y = "Predicted Charges (log scale)",
+    caption = str_wrap(
+      "On the log scale, GBM predictions align more closely with the 45° line across the full cost range, indicating superior predictive accuracy compared to the log–linear model.",
+      width = 80
+    )
+  ) +
+  theme_minimal()
+
+ggsave(filename = "comb_pre.png", width = 10, h = 6, bg = "white")
+```
+
+
+# Project Summary
+
+The analysis began with exploratory data analysis, which revealed substantial right-skewness in medical charges and highlighted smoking status and age as key drivers of cost variability. An initial linear regression model exhibited violations of normality and homoskedasticity assumptions, motivating the adoption of a log–linear regression model. While this transformation improved model behavior, heteroskedasticity persisted; therefore, HC3 heteroskedasticity-robust standard errors were used to ensure valid statistical inference. The log–linear model demonstrated strong explanatory power, explaining approximately 76% of the variation in log medical expenditures, and provided interpretable effects for all key predictors.
+
+To benchmark predictive performance, a Gradient Boosting Machine (GBM) was developed using the log-transformed outcome. The GBM was tuned using five-fold cross-validation, which selected an optimal model with 130 trees, balancing bias and variance. Model comparison using out-of-sample error metrics showed that the GBM substantially outperformed the log–linear model in terms of MSE, RMSE, and MAE, reflecting its ability to capture nonlinearities and interactions. Variable importance analysis further confirmed that smoking status and age were the dominant contributors to medical cost predictions, consistent with the regression findings.
+
+Despite the superior predictive accuracy of the GBM, the log–linear regression model was selected for deployment due to its transparency, interpretability, and ease of communication in an insurance context. Overall, the project demonstrates a principled modeling workflow that integrates classical regression and machine learning approaches to balance interpretability and predictive performance in estimating annual medical expenditures.
