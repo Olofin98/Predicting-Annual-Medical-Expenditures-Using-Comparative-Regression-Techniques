@@ -836,7 +836,4 @@ To benchmark predictive performance, a Gradient Boosting Machine (GBM) was devel
 
 Despite the superior predictive accuracy of the GBM, the log–linear regression model was selected for deployment due to its transparency, interpretability, and ease of communication in an insurance context. Overall, the project demonstrates a principled modeling workflow that integrates classical regression and machine learning approaches to balance interpretability and predictive performance in estimating annual medical expenditures.
 
-```{r}
-plot(data)
-```
 
